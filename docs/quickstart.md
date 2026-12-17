@@ -119,7 +119,8 @@ client = DetectorClient("http://localhost:8000")
 # Detect from image file
 result = client.detect("image.jpg")
 
-# Detect from URL
+# Detect from URL: only on a server started with PERCEPTRA_DETECTOR_ALLOW_URL_FETCH=true
+# and API keys (DetectorClient(..., api_key="...")); otherwise 403
 result = client.detect_url("https://example.com/image.jpg")
 
 # Batch detection

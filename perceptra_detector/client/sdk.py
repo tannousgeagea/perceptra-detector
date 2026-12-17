@@ -25,20 +25,25 @@ class DetectorClient:
         self,
         base_url: str = "http://localhost:8000",
         timeout: int = 30,
-        verify_ssl: bool = True
+        verify_ssl: bool = True,
+        api_key: Optional[str] = None
     ):
         """
         Initialize client.
-        
+
         Args:
             base_url: Base URL of the API server
             timeout: Request timeout in seconds
             verify_ssl: Verify SSL certificates
+            api_key: Sent as "Authorization: Bearer <key>" when the server
+                has API keys configured
         """
         self.base_url = base_url.rstrip('/')
         self.timeout = timeout
         self.verify_ssl = verify_ssl
         self.session = requests.Session()
+        if api_key:
+            self.session.headers["Authorization"] = f"Bearer {api_key}"
     
     def health_check(self) -> Dict[str, Any]:
         """
