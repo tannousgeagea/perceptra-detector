@@ -111,9 +111,9 @@ class TestDetectionEndpoints:
         assert response.status_code in [404, 500]
     
     def test_detect_url_invalid(self, client):
-        """Test detection with invalid URL."""
+        """Detection from a URL is off unless the operator switches it on (tests/test_url_fetch.py)."""
         response = client.post("/detect/url?url=invalid_url")
-        assert response.status_code in [400, 404, 500]
+        assert response.status_code == 403
     
     def test_batch_detect_no_files(self, client):
         """Test batch detection without files."""

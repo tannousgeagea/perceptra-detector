@@ -139,7 +139,20 @@ perceptra-detector serve \
 - `GET /models/{model_name}` - Get model info
 - `POST /detect` - Detect objects in image
 - `POST /detect/batch` - Batch detection
-- `POST /detect/url` - Detect from image URL
+- `POST /detect/url` - Detect from image URL (off by default, see below)
+
+#### API keys and detection from a URL
+
+- `PERCEPTRA_DETECTOR_API_KEYS=key1,key2` (or `create_app(api_keys=[...])`): every route
+  except `/`, `/health` and the docs then wants `Authorization: Bearer <key>`
+  (`DetectorClient(..., api_key="key1")`). Without keys anyone who can connect may run
+  detection: keep the port on this machine or a closed network.
+- `POST /detect/url` makes the server download the image, so it exists only when
+  `PERCEPTRA_DETECTOR_ALLOW_URL_FETCH=true` **and** API keys are set; otherwise it answers
+  `403`. It fetches from public addresses only, connects to the address it checked, follows
+  no redirects and applies the upload size limit (`perceptra_detector/utils/safe_fetch.py`).
+  An internal image store is named by the operator:
+  `PERCEPTRA_DETECTOR_URL_ALLOWED_HOSTS=minio:9000`.
 
 ### Using the Python SDK Client
 
@@ -183,8 +196,8 @@ curl -X POST \
   -F "confidence_threshold=0.5" \
   http://localhost:8000/detect
 
-# Detect from URL
-curl -X POST \
+# Detect from URL (server started with PERCEPTRA_DETECTOR_ALLOW_URL_FETCH=true and API keys)
+curl -X POST -H "Authorization: Bearer $DETECTOR_API_KEY" \
   "http://localhost:8000/detect/url?url=https://example.com/image.jpg"
 ```
 

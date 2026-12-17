@@ -8,7 +8,9 @@ services:
       dockerfile: Dockerfile
     container_name: perceptra-detector-api
     ports:
-      - "8000:8000"
+      # This machine only by default; DETECTOR_BIND=0.0.0.0 to serve other machines
+      # (then set PERCEPTRA_DETECTOR_API_KEYS below).
+      - "${DETECTOR_BIND:-127.0.0.1}:8000:8000"
     volumes:
       # Mount models directory
       - ./models:/app/models:ro
@@ -18,6 +20,10 @@ services:
       - PERCEPTRA_DETECTOR_DEVICE=cuda
       - PERCEPTRA_API_HOST=0.0.0.0
       - PERCEPTRA_API_PORT=8000
+      # Bearer tokens, comma-separated. Without any, anyone who can connect may run detection.
+      - PERCEPTRA_DETECTOR_API_KEYS=${DETECTOR_API_KEYS:-}
+      # POST /detect/url (the server downloads the image): off unless true, and only with API keys.
+      - PERCEPTRA_DETECTOR_ALLOW_URL_FETCH=${DETECTOR_ALLOW_URL_FETCH:-false}
     command: >
       perceptra-detector serve
       -m yolo:/app/models/yolov8n.pt

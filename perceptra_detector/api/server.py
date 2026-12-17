@@ -9,9 +9,15 @@ from typing import Optional, List, Dict, Any
 import numpy as np
 import io
 import logging
+import os
+import secrets
 from pathlib import Path
 import time
 import traceback
+
+from starlette.concurrency import run_in_threadpool
+
+from ..utils.safe_fetch import FetchError, FetchRefused, fetch, parse_allowed_hosts
 
 from ..core.detector import Detector
 from .models import (
@@ -125,21 +131,42 @@ def create_app(
     enable_cors: bool = True,
     cors_origins: List[str] = ["*"],
     max_file_size_mb: int = 10,
+    api_keys: Optional[List[str]] = None,
+    allow_url_fetch: Optional[bool] = None,
+    url_allowed_hosts: Optional[List[str]] = None,
     **kwargs
 ) -> FastAPI:
     """
     Create FastAPI application.
-    
+
     Args:
         models_config: Dict mapping model names to paths
         enable_cors: Enable CORS middleware
         cors_origins: Allowed CORS origins
         max_file_size_mb: Maximum file size in MB
+        api_keys: Bearer tokens. When set, every route but "/", "/health"
+            and the docs wants one. Default: PERCEPTRA_DETECTOR_API_KEYS
+            (comma-separated).
+        allow_url_fetch: Whether POST /detect/url exists at all. The
+            service then downloads the image itself, so it is off unless
+            asked for, needs api_keys, and fetches from public addresses
+            only (utils/safe_fetch.py). Default:
+            PERCEPTRA_DETECTOR_ALLOW_URL_FETCH (true/false).
+        url_allowed_hosts: Internal image stores the operator names
+            ("minio:9000"). Default: PERCEPTRA_DETECTOR_URL_ALLOWED_HOSTS.
         **kwargs: Additional FastAPI parameters
-        
+
     Returns:
         FastAPI application
     """
+    if api_keys is None:
+        api_keys = [k.strip() for k in os.environ.get("PERCEPTRA_DETECTOR_API_KEYS", "").split(",") if k.strip()]
+    if allow_url_fetch is None:
+        allow_url_fetch = os.environ.get("PERCEPTRA_DETECTOR_ALLOW_URL_FETCH", "").strip().lower() in ("1", "true", "yes", "on")
+    if url_allowed_hosts is None:
+        url_allowed_hosts = os.environ.get("PERCEPTRA_DETECTOR_URL_ALLOWED_HOSTS", "")
+    url_allowed_hosts = parse_allowed_hosts(url_allowed_hosts)
+    api_keys = [key.encode() for key in api_keys]
     app = FastAPI(
         title="Perceptra Detector API",
         description="Production-ready object detection and segmentation API",
@@ -162,6 +189,25 @@ def create_app(
             allow_headers=["*"],
         )
     
+    # API keys: when configured, every route but these wants "Authorization: Bearer <key>"
+    open_paths = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
+
+    @app.middleware("http")
+    async def require_api_key(request: Request, call_next):
+        if api_keys and request.method != "OPTIONS" and request.url.path not in open_paths:
+            header = request.headers.get("Authorization", "")
+            if not header.startswith("Bearer "):
+                return JSONResponse(status_code=401, content={"detail": "Missing Bearer token"})
+            token = header[len("Bearer "):].encode()
+            if not any(secrets.compare_digest(token, key) for key in api_keys):
+                return JSONResponse(status_code=403, content={"detail": "Invalid API key"})
+        return await call_next(request)
+
+    if not api_keys:
+        logger.warning("No API keys (PERCEPTRA_DETECTOR_API_KEYS): anyone who can connect may run detection")
+    if allow_url_fetch and not api_keys:
+        logger.error("URL fetching was asked for but no API keys are set: /detect/url stays off")
+
     # Request logging middleware
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
@@ -412,32 +458,33 @@ def create_app(
         Returns:
             Detection results
         """
+        # The service itself makes this request, so: only when the operator
+        # asked for it, only for callers with a key, and only to addresses
+        # utils/safe_fetch.py accepts (public ones, checked and then pinned;
+        # no redirects; the upload size limit).
+        if not allow_url_fetch or not api_keys:
+            raise HTTPException(
+                status_code=403,
+                detail="Detection from a URL is switched off on this server. Upload the image to /detect instead."
+            )
         try:
-            import requests
-            
-            # Download image with timeout
-            response = requests.get(url, timeout=10, stream=True)
-            response.raise_for_status()
-            
-            # Check content type
-            content_type = response.headers.get('content-type', '')
-            if not content_type.startswith('image/'):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"URL does not point to an image. Content-Type: {content_type}"
+            try:
+                data = await run_in_threadpool(
+                    fetch, url,
+                    max_bytes=app.state.max_file_size,
+                    timeout=10,
+                    allowed_hosts=url_allowed_hosts,
+                    content_type_prefix="image/",
                 )
-            
-            # Check size
-            content_length = response.headers.get('content-length')
-            if content_length and int(content_length) > app.state.max_file_size:
-                raise HTTPException(
-                    status_code=413,
-                    detail="Image too large"
-                )
-            
+            except FetchRefused as e:
+                logger.warning(f"image_url_refused reason={e}")
+                raise HTTPException(status_code=400, detail=f"Image URL refused: {e}")
+            except FetchError as e:
+                raise HTTPException(status_code=400, detail=f"Image URL could not be fetched: {e}")
+
             # Load image
-            image = load_image_from_bytes(response.content)
-            
+            image = load_image_from_bytes(data)
+
             # Get detector and run detection
             detector = service.get_detector(model_name)
             result = detector.detect(
@@ -448,15 +495,14 @@ def create_app(
             
             return result_to_response(result)
         
-        except requests.RequestException as e:
-            raise HTTPException(status_code=400, detail=f"Failed to download image: {str(e)}")
-        except ValueError as e:
-            raise HTTPException(status_code=404, detail=str(e))
         except HTTPException:
             raise
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
         except Exception as e:
+            # The reason stays in the log: it may quote what the address served
             logger.error(f"URL detection error: {e}\n{traceback.format_exc()}")
-            raise HTTPException(status_code=500, detail=f"Detection failed: {str(e)}")
+            raise HTTPException(status_code=500, detail="Detection failed.")
     
     @app.post("/detect/visualize", tags=["Detection"])
     async def detect_and_visualize(
